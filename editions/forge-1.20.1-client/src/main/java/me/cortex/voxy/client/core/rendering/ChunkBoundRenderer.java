@@ -158,12 +158,12 @@ public class ChunkBoundRenderer {
 
         glBindVertexArray(GlVertexArray.STATIC_VAO);
         viewport.depthBoundingBuffer.bind();
-        this.rasterShader.bind();
         GlBuffer positionBuffer = useVisibleSections ? this.visiblePosBuffer : this.chunkPosBuffer;
         if (this.boundPositionBuffer != positionBuffer) {
             ((AutoBindingShader)this.rasterShader).ssbo(1, positionBuffer);
             this.boundPositionBuffer = positionBuffer;
         }
+        this.rasterShader.bind();
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, SharedIndexBuffer.INSTANCE_BB_BYTE.id());
         if (this.pipeline != null) this.pipeline.bindUniforms();//shader TAA
 
@@ -286,9 +286,10 @@ public class ChunkBoundRenderer {
         long requiredBytes = this.visibleSectionCount * 8L;
         if (requiredBytes > this.visiblePosBuffer.size()) {
             UploadStream.INSTANCE.commit();
-            this.visiblePosBuffer.free();
+            GlBuffer old = this.visiblePosBuffer;
             this.visiblePosBuffer = new GlBuffer(Math.max(requiredBytes, (long)(requiredBytes * 1.25)));
-            if (this.boundPositionBuffer != this.chunkPosBuffer) this.boundPositionBuffer = null;
+            if (this.boundPositionBuffer == old) this.boundPositionBuffer = null;
+            old.free();
         }
         if (requiredBytes == 0) return;
 
@@ -362,8 +363,8 @@ public class ChunkBoundRenderer {
         var old2 = this.idx2chunk;
         this.idx2chunk = new long[size];
         System.arraycopy(old2, 0, this.idx2chunk, 0, old2.length);
-        //Replace the old buffer with the new one
-        ((AutoBindingShader)this.rasterShader).ssbo(1, this.chunkPosBuffer);
+        // Rebind the selected position buffer in render(), before binding the shader.
+        if (this.boundPositionBuffer == old) this.boundPositionBuffer = null;
     }
 
     private void put(int idx, long pos) {
