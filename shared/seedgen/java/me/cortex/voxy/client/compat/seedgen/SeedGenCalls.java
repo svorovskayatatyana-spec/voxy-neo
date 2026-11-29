@@ -9,9 +9,6 @@ public final class SeedGenCalls {
     private static final String SEED = "mobius/voxyseedgen/";
     private static final String VOXY = "me/cortex/voxy/";
     private static final String SECTION = VOXY + "common/world/WorldSection";
-    private static final String LADDER = SEED + "voxy/LadderWriter";
-    private static final String TILES = SEED + "voxy/WrittenTiles";
-    private static final String KEEP_UP = "(L" + SEED + "terrain/SeedTerrain;L" + VOXY + "common/world/WorldEngine;)V";
 
     private SeedGenCalls() {}
 
@@ -19,34 +16,6 @@ public final class SeedGenCalls {
         String name = target.name;
         for (var method : target.methods) {
             switch (name) {
-                case SEED + "voxy/SeedFill" -> {
-                    switch (method.name) {
-                        case "keepUp" -> {
-                            if (!KEEP_UP.equals(method.desc)) break;
-                            replaceBody(method, new VarInsnNode(ALOAD, 0), new VarInsnNode(ALOAD, 1), new VarInsnNode(ALOAD, 2),
-                                    new MethodInsnNode(INVOKEVIRTUAL, name, "keepUpInner", method.desc, false), new InsnNode(RETURN));
-                        }
-                        case "finestLevelFor" -> returnZero(method);
-                        case "work" -> useChunkWriter(method);
-                    }
-                }
-                case SEED + "config/VoxySeedGenConfig" -> {
-                    if (method.name.equals("reach")) returnZero(method);
-                }
-                case SEED + "voxy/RenderReach", SEED + "voxy/CoarseRings" -> {
-                    if (method.desc.equals("(I)V") && (method.name.equals("apply") || method.name.equals("follow"))) {
-                        replaceBody(method, new InsnNode(RETURN));
-                    }
-                }
-                case LADDER -> {
-                    if (method.name.equals("writeStack")) {
-                        // 父区段只能从底层地形汇总，禁止绕过覆盖保护。
-                        replaceBody(method, new TypeInsnNode(NEW, "java/lang/UnsupportedOperationException"), new InsnNode(DUP),
-                                new LdcInsnNode("Direct SeedGen coarse writes are unavailable in Neo Voxy"),
-                                new MethodInsnNode(INVOKESPECIAL, "java/lang/UnsupportedOperationException", "<init>", "(Ljava/lang/String;)V", false),
-                                new InsnNode(ATHROW));
-                    }
-                }
                 case SEED + "voxy/VoxyChunkWriter" -> {
                     if (method.name.equals("chunkFinished")) guardChunkWrite(method);
                 }
@@ -56,62 +25,6 @@ public final class SeedGenCalls {
             }
             if (modernSections) fixDescriptors(method);
         }
-    }
-
-    private static void replaceBody(MethodNode method, AbstractInsnNode... body) {
-        method.instructions.clear();
-        method.tryCatchBlocks.clear();
-        method.localVariables = null;
-        method.visibleLocalVariableAnnotations = null;
-        method.invisibleLocalVariableAnnotations = null;
-        for (var insn : body) method.instructions.add(insn);
-    }
-
-    private static void returnZero(MethodNode method) {
-        replaceBody(method, new InsnNode(ICONST_0), new InsnNode(IRETURN));
-    }
-
-    private static void useChunkWriter(MethodNode method) {
-        var code = method.instructions;
-        var allocation = find(code.getFirst(), insn -> insn instanceof TypeInsnNode type && type.getOpcode() == NEW && LADDER.equals(type.desc));
-        var constructor = find(allocation, insn -> call(insn, LADDER, "<init>"));
-        var detail = find(constructor, insn -> field(insn, "detailByDistance"));
-        var demand = find(detail, insn -> field(insn, "demanded"));
-        var afterDemand = (JumpInsnNode) find(demand, insn -> insn.getOpcode() == IFNULL);
-        var holds = find(afterDemand.label, insn -> call(insn, TILES, "holds"));
-        var level = find(holds, insn -> call(insn, TILES, "levelOf"));
-        var result = (JumpInsnNode) find(level, insn -> insn.getOpcode() == GOTO);
-        if (previous(result).getOpcode() != ISUB) throw unexpected(method.name);
-
-        // 保留局部变量与栈帧布局，跳过粗层分配和查询。
-        code.insertBefore(allocation, new InsnNode(ACONST_NULL));
-        removeCode(code, allocation, constructor.getNext());
-        int removed = 0;
-        for (var insn = code.getFirst(); insn != null;) {
-            var next = insn.getNext();
-            if (call(insn, LADDER, "endPass")) {
-                var receiver = previous(insn);
-                if (!(receiver instanceof VarInsnNode var) || var.getOpcode() != ALOAD || var.var != 8) throw unexpected(method.name);
-                code.remove(receiver);
-                code.remove(insn);
-                removed++;
-            }
-            insn = next;
-        }
-        if (removed != 4) throw unexpected(method.name);
-        var first = previous(detail);
-        code.insertBefore(first, new InsnNode(ICONST_0));
-        code.insertBefore(first, new VarInsnNode(ISTORE, 18));
-        code.insertBefore(first, new InsnNode(ACONST_NULL));
-        code.insertBefore(first, new VarInsnNode(ASTORE, 19));
-        removeCode(code, first, afterDemand.label);
-
-        // levelOf 已能处理未记录的地块，只查询一次。
-        code.insertBefore(holds, new IntInsnNode(BIPUSH, 5));
-        code.insertBefore(holds, new MethodInsnNode(INVOKEVIRTUAL, TILES, "levelOf", "(III)I", false));
-        code.insertBefore(holds, new InsnNode(ICONST_1));
-        code.insertBefore(holds, new InsnNode(ISUB));
-        removeCode(code, holds, result.label);
     }
 
     private static void guardChunkWrite(MethodNode method) {
